@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NYC Taxi Lakehouse Pipeline</title>
+<meta name="description" content="Interactive walkthrough of a PySpark batch pipeline over NYC Yellow Taxi data for January 2025: Bronze, Silver, Gold, AWS S3 and Spark SQL.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@75..125,400..750&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/styles.css">
+<link rel="stylesheet" href="css/diagram.css">
+</head>
+<body data-demo="idle">
+<a class="skip" href="#architecture">Skip to the architecture</a>
+<header class="top">
+  <a class="brand" href="#overview">NYC Taxi Lakehouse</a>
+  <nav aria-label="Sections">
+    <a href="#overview">Overview</a><a href="#architecture">Architecture</a><a href="#bronze">Bronze</a><a href="#silver">Silver</a><a href="#quality">Data quality</a><a href="#quarantine">Quarantine</a><a href="#gold">Gold</a><a href="#s3">AWS S3</a><a href="#sql">Spark SQL</a><a href="#reconciliation">Reconciliation</a>
+  </nav>
+  <a class="repo" href="https://github.com/dhiraj-hiwarkar/nyc-taxi-data-engineering" rel="noopener">GitHub</a>
+</header>
+
+<main>
+<section id="overview" class="hero">
+  <h1>3,475,226 taxi trips, traced from raw Parquet to reconciled revenue</h1>
+  <p class="lede">A batch data pipeline on NYC Yellow Taxi data for January 2025, built with PySpark on a Dockerised Spark cluster, organised as Bronze, Silver and Gold layers, and stored in AWS S3.</p>
+  <div class="actions">
+    <button id="btn-run" class="primary">Run pipeline demo</button>
+    <span class="disclaimer">A visual walkthrough. It does not execute Spark jobs.</span>
+  </div>
+  <div class="kpis">
+      <button class="kpi cyan" data-stage="raw"><span>Raw records</span><strong data-metric="records.raw"></strong><small>TLC Parquet, January 2025</small></button>
+      <button class="kpi bronze" data-stage="bronze"><span>Bronze records</span><strong data-metric="records.bronze"></strong><small>Same count as raw</small></button>
+      <button class="kpi silver" data-stage="silver"><span>Silver records</span><strong data-metric="records.silver"></strong><small>Passed timestamp validation</small></button>
+      <button class="kpi red" data-stage="quarantine"><span>Quarantined records</span><strong data-metric="records.quarantined"></strong><small>Drop-off before pickup</small></button>
+      <button class="kpi violet" data-stage="silver"><span>Negative fares flagged</span><strong data-metric="quality.negativeFares"></strong><small>Kept, not deleted</small></button>
+      <button class="kpi violet" data-stage="silver"><span>Zero-distance trips</span><strong data-metric="quality.zeroDistance"></strong><small>Kept, not deleted</small></button>
+      <button class="kpi gold" data-stage="gold"><span>Gold trips</span><strong data-metric="records.goldTrips"></strong><small>Pickups inside January</small></button>
+      <button class="kpi gold wide" data-stage="daily"><span>Gold revenue</span><strong data-metric="gold.totalRevenue" data-format="usd"></strong><small>Sum of total_amount</small></button>
+      <button class="kpi teal" data-stage="zones"><span>Reconciliation</span><strong data-match></strong><small>Daily vs zone totals</small></button>
+  </div>
+  <div class="ledger" aria-label="Record lineage">
+    <div><strong><b data-metric="records.raw"></b></strong><span>raw and Bronze</span></div>
+    <div class="minus"><strong>− <b data-metric="records.quarantined"></b></strong><span>quarantined</span></div>
+    <div><strong><b data-metric="records.silver"></b></strong><span>Silver</span></div>
+    <div class="minus"><strong>− <b data-metric="records.outsideWindow"></b></strong><span>pickups outside January</span></div>
+    <div class="end"><strong><b data-metric="records.goldTrips"></b></strong><span>Gold trips</span></div>
+  </div>
+</section>
+
+<section id="architecture">
+  <h2>Pipeline architecture</h2>
+  <p class="intro">Select any stage for its inputs, logic, outputs and checks. Solid paths are processing; dashed violet paths are storage in S3.</p>
+  <div class="controls" role="group" aria-label="Demo controls">
+    <button id="btn-play">Play</button><button id="btn-pause">Pause</button><button id="btn-resume">Resume</button><button id="btn-restart">Restart</button><button id="btn-reset">Reset</button>
+    <fieldset class="seg"><legend>Speed</legend>
+      <label><input type="radio" name="speed" value="0.5"><span>Slow</span></label>
+      <label><input type="radio" name="speed" value="1" checked><span>Normal</span></label>
+      <label><input type="radio" name="speed" value="2"><span>Fast</span></label>
+    </fieldset>
+  </div>
+  <div class="stagewrap">
+    <div class="canvas"><svg id="diagram" role="group" aria-label="Pipeline architecture diagram"></svg></div>
+    <aside class="console">
+      <div class="progress"><span id="demo-bar"></span></div>
+      <p id="demo-count" class="muted"></p>
+      <div aria-live="polite"><h3 id="demo-title"></h3><p id="demo-text"></p></div>
+      <ul id="demo-checks"></ul>
+      <ol id="step-list"></ol>
+    </aside>
+  </div>
+</section>
+
+<section id="bronze">
+  <h2>Bronze processing</h2>
+  <div class="split">
+    <div>
+      <p>Bronze is a faithful copy of the source. The raw Parquet file is read with PySpark and written back as Parquet with the original schema and every record.</p>
+      <dl class="facts"><div><dt>Records in</dt><dd><b data-metric="records.raw"></b></dd></div><div><dt>Records out</dt><dd><b data-metric="records.bronze"></b></dd></div><div><dt>Columns</dt><dd><b data-metric="columns.bronze"></b></dd></div></dl>
+      <p>Profiling found <b data-metric="quality.nullOptionalFields"></b> rows where five optional fields are null together. They are preserved.</p>
+      <button class="link" data-stage="bronze">Open Bronze details</button>
+    </div>
+    <figure><figcaption>src/bronze.py</figcaption><pre><code>taxi_df = spark.read.parquet(input_path)
+
+taxi_df.write \
+    .mode("overwrite") \
+    .parquet(bronze_path)</code></pre></figure>
+  </div>
+</section>
+
+<section id="silver">
+  <h2>Silver transformation</h2>
+  <div class="split">
+    <div>
+      <p>Silver applies one rejection rule, adds two quality flags and enriches each trip with pickup and drop-off locations. The lookup table is small, so it is broadcast to the executors to avoid shuffling the trip data for the join.</p>
+      <dl class="facts"><div><dt>Records</dt><dd><b data-metric="records.silver"></b></dd></div><div><dt>Columns</dt><dd><b data-metric="columns.silver"></b></dd></div><div><dt>Columns added</dt><dd>6</dd></div></dl>
+      <p>The six new columns are two flags plus pickup and drop-off borough and zone.</p>
+      <button class="link" data-stage="silver">Open Silver details</button>
+    </div>
+    <figure><figcaption>src/silver.py (condensed)</figcaption><pre><code>invalid = col("tpep_dropoff_datetime") &lt; col("tpep_pickup_datetime")
+quarantine_df = bronze_df.filter(invalid)
+silver_df     = bronze_df.filter(~invalid)
+
+silver_df = silver_df \
+  .withColumn("has_negative_fare",
+      when(col("fare_amount") &lt; 0, True).otherwise(False)) \
+  .withColumn("has_zero_distance",
+      when(col("trip_distance") == 0, True).otherwise(False)) \
+  .join(broadcast(pickup_zones), "PULocationID", "left") \
+  .join(broadcast(dropoff_zones), "DOLocationID", "left")</code></pre></figure>
+  </div>
+</section>
+
+<section id="quality">
+  <h2>Data quality</h2>
+  <p class="intro">Impossible records are isolated. Unusual but potentially legitimate ones are kept and labelled.</p>
+  <div class="tablewrap"><table>
+    <thead><tr><th>Check</th><th>Result</th><th>Treatment</th></tr></thead>
+    <tbody>
+      <tr><td>Drop-off earlier than pickup</td><td><b data-metric="records.quarantined"></b></td><td><span class="tag red">Quarantined</span></td></tr>
+      <tr><td>Negative fare</td><td><b data-metric="quality.negativeFares"></b></td><td><span class="tag violet">Flagged</span></td></tr>
+      <tr><td>Zero trip distance</td><td><b data-metric="quality.zeroDistance"></b></td><td><span class="tag violet">Flagged</span></td></tr>
+      <tr><td>Both flags on the same row</td><td><b data-metric="quality.bothFlags"></b></td><td><span class="tag violet">Flagged</span></td></tr>
+      <tr><td>Exact duplicate rows</td><td><b data-metric="quality.exactDuplicates"></b></td><td><span class="tag teal">Passed</span></td></tr>
+      <tr><td>Pickup or drop-off ID missing from lookup</td><td><b data-metric="quality.invalidZoneIds"></b></td><td><span class="tag teal">Passed</span></td></tr>
+    </tbody>
+  </table></div>
+  <div class="card">
+    <h3>Negative fares by payment type</h3>
+    <p class="muted">Dispute and no-charge trips have a high share of negative fares, which is consistent with reversals or adjustments. That is why Silver flags them rather than deleting them.</p>
+    <div id="chart-payments" class="hbars"></div>
+  </div>
+</section>
+
+<section id="quarantine">
+  <h2>Quarantine</h2>
+  <div class="split">
+    <div>
+      <p class="big"><b data-metric="records.quarantined"></b> records</p>
+      <p>Their drop-off timestamp is earlier than their pickup timestamp, so trip duration would be negative. They are written to a separate dataset where they can be inspected or reprocessed.</p>
+      <button class="link" data-stage="quarantine">Open quarantine details</button>
+    </div>
+    <figure><figcaption>Accounting check</figcaption><pre><code>Silver       3,475,102
+Quarantine +       124
+             ---------
+Bronze       3,475,226</code></pre></figure>
+  </div>
+</section>
+
+<section id="gold">
+  <h2>Gold analytics</h2>
+  <p class="intro">Gold keeps pickups inside January 2025, which leaves out <b data-metric="records.outsideWindow"></b> Silver rows dated just outside the month. Flagged rows are still included in these totals.</p>
+  <dl class="facts four">
+    <div><dt>Total revenue</dt><dd><b data-metric="gold.totalRevenue" data-format="usd"></b></dd></div>
+    <div><dt>Average total amount per trip</dt><dd>$25.61</dd></div>
+    <div><dt>Highest demand hour, 18:00</dt><dd><b data-metric="gold.peakHourTrips"></b> trips</dd></div>
+    <div><dt>Highest revenue day, 16 January</dt><dd><b data-metric="gold.topDay.revenue" data-format="usd"></b></dd></div>
+    <div><dt>Top pickup zone, Manhattan Midtown Center</dt><dd><b data-metric="topZones.0.trips"></b> trips</dd></div>
+    <div><dt>Daily revenue dataset</dt><dd><b data-metric="gold.dailyRows"></b> rows</dd></div>
+    <div><dt>Hourly demand dataset</dt><dd><b data-metric="gold.hourlyRows"></b> rows</dd></div>
+    <div><dt>Popular pickup zones dataset</dt><dd><b data-metric="gold.zoneRows"></b> rows</dd></div>
+  </dl>
+  <div class="charts">
+    <div class="card"><h3>Hourly trip demand</h3><p class="muted">Trips by pickup hour, all 24 rows.</p><div id="chart-hourly"></div></div>
+    <div class="card"><h3>Daily revenue trend</h3><p class="muted" id="daily-note"></p><div id="chart-daily"></div></div>
+    <div class="card span">
+      <div class="cardhead"><h3>Top 10 pickup zones by trips</h3>
+        <fieldset class="seg"><legend>Rank them by</legend><label><input type="radio" name="zonemetric" value="trips" checked><span>Trips</span></label><label><input type="radio" name="zonemetric" value="revenue"><span>Revenue</span></label></fieldset></div>
+      <p class="muted">JFK Airport is fourth by trips but brings in far more revenue than any other zone in this group.</p>
+      <div id="chart-zones" class="hbars"></div>
+    </div>
+    <div class="card span"><h3>Revenue by pickup borough</h3><div id="chart-borough" class="hbars"></div></div>
+  </div>
+</section>
+
+<section id="s3">
+  <h2>AWS S3 data lake</h2>
+  <p class="intro">Raw, Bronze, Silver, Quarantine and Gold datasets are stored in S3 under one prefix per layer. Spark connects through Hadoop S3A.</p>
+  <div class="split">
+    <div class="tablewrap"><table>
+      <thead><tr><th>Prefix</th><th>Records or rows</th><th>Read back from S3 in notebook</th></tr></thead>
+      <tbody>
+        <tr><td><code>raw/</code></td><td><b data-metric="records.raw"></b></td><td>Yes</td></tr>
+        <tr><td><code>bronze/</code></td><td><b data-metric="records.bronze"></b></td><td>Not in the saved check</td></tr>
+        <tr><td><code>silver/</code></td><td><b data-metric="records.silver"></b></td><td>Yes</td></tr>
+        <tr><td><code>quarantine/</code></td><td><b data-metric="records.quarantined"></b></td><td>Yes</td></tr>
+        <tr><td><code>gold/daily_revenue/</code></td><td><b data-metric="gold.dailyRows"></b></td><td>Yes</td></tr>
+        <tr><td><code>gold/hourly_demand/</code></td><td><b data-metric="gold.hourlyRows"></b></td><td>Yes</td></tr>
+        <tr><td><code>gold/popular_pickup_zones/</code></td><td><b data-metric="gold.zoneRows"></b></td><td>Yes</td></tr>
+      </tbody>
+    </table></div>
+    <div>
+      <p>The scripts in <code>src/</code> process data on shared Docker storage. S3 integration was verified from the notebook with Spark 3.3.0, Hadoop 3.3.2 and <code>hadoop-aws:3.3.2</code>.</p>
+      <p>This site contains no bucket name, access key or secret.</p>
+      <button class="link" data-stage="s3">Open S3 details</button>
+    </div>
+  </div>
+</section>
+
+<section id="sql">
+  <h2>Spark SQL analytics</h2>
+  <p class="intro">The Gold datasets are registered as temporary views and queried in <code>src/sql_analytics.py</code>.</p>
+  <div class="queries">
+    <figure><figcaption>Daily revenue. Top result: 16 January, $3,595,649.52</figcaption><pre><code>SELECT * FROM daily_revenue
+ORDER BY total_revenue DESC
+LIMIT 5</code></pre></figure>
+    <figure><figcaption>Hourly demand. Top result: 18:00, 267,949 trips</figcaption><pre><code>SELECT * FROM hourly_demand
+ORDER BY total_trips DESC
+LIMIT 5</code></pre></figure>
+    <figure><figcaption>Average amount per trip. Result: $25.61</figcaption><pre><code>SELECT ROUND(SUM(total_revenue) / SUM(total_trips), 2)
+  AS average_revenue_per_trip
+FROM daily_revenue</code></pre></figure>
+    <figure><figcaption>Borough-level revenue</figcaption><pre><code>SELECT pickup_borough,
+       SUM(total_trips) AS total_trips,
+       ROUND(SUM(total_revenue), 2) AS total_revenue
+FROM pickup_zones
+GROUP BY pickup_borough
+ORDER BY total_revenue DESC</code></pre></figure>
+  </div>
+</section>
+
+<section id="reconciliation">
+  <h2>Revenue reconciliation</h2>
+  <p class="intro">Daily revenue and popular pickup zones group the same trips in different ways. Their totals must agree.</p>
+  <div class="recon">
+    <div class="card"><h3>Daily revenue</h3><p class="big"><b data-metric="reconciliation.daily.revenue" data-format="usd"></b></p><p><b data-metric="reconciliation.daily.trips"></b> trips</p></div>
+    <div class="verdict"><strong data-match></strong><code data-match-bool></code></div>
+    <div class="card"><h3>Popular pickup zones</h3><p class="big"><b data-metric="reconciliation.zones.revenue" data-format="usd"></b></p><p><b data-metric="reconciliation.zones.trips"></b> trips</p></div>
+  </div>
+  <p class="intro">What this proves: neither aggregation lost or double-counted trips or revenue relative to the other. What it does not prove: that the source amounts are correct, since both are built from the same Silver data.</p>
+</section>
+</main>
+
+<footer><p>Built by Dhiraj Hiwarkar. Data: NYC Taxi and Limousine Commission, Yellow Taxi trip records, January 2025.</p></footer>
+
+<div id="scrim" hidden></div>
+<aside id="panel" role="dialog" aria-modal="true" aria-labelledby="panel-title" inert>
+  <div class="panelhead"><h3 id="panel-title"></h3><button id="panel-close">Close</button></div>
+  <div id="panel-body"></div>
+</aside>
+
+<script src="js/content/metrics.js"></script>
+<script src="js/content/gold_export.js"></script>
+<script src="js/content/stages.js"></script>
+<script src="js/diagram.js"></script>
+<script src="js/demo.js"></script>
+<script src="js/panel.js"></script>
+<script src="js/charts.js"></script>
+<script src="js/main.js"></script>
+</body>
+</html>
